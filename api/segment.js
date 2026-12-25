@@ -1,5 +1,5 @@
 // Vercel Function：請 Gemini 從影片挑一段適合跟讀的內容並附逐句台詞。金鑰放在環境變數 GEMINI_API_KEY。
-export const config = { maxDuration: 120 };
+export const config = { maxDuration: 300 };
 
 const toSec = t => {
   const p = String(t).trim().split(':').map(Number);
@@ -20,6 +20,7 @@ Return every spoken sentence in that passage in order, with its real start time 
   try {
     const r = await fetch('https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash:generateContent', {
       method: 'POST',
+      signal: AbortSignal.timeout(280000),
       headers: { 'Content-Type': 'application/json', 'x-goog-api-key': process.env.GEMINI_API_KEY },
       body: JSON.stringify({
         contents: [{ parts: [
@@ -29,6 +30,7 @@ Return every spoken sentence in that passage in order, with its real start time 
         ] }],
         generationConfig: {
           mediaResolution: 'MEDIA_RESOLUTION_LOW',
+          thinkingConfig: { thinkingLevel: 'low' },
           responseMimeType: 'application/json',
           responseSchema: {
             type: 'OBJECT', required: ['end', 'lines'],
@@ -54,6 +56,7 @@ Return every spoken sentence in that passage in order, with its real start time 
     res.status(200).json({ start, end, lines });
   } catch (e) {
     console.error('segment', e.message);
+    if (e.name === 'TimeoutError') return fail(504, 'gemini timeout');
     fail(502, 'segment failed');
   }
 }
