@@ -23,6 +23,9 @@ input,textarea,select{width:100%;border:1px solid #D5D8E4;border-radius:14px;pad
 .card{background:#fff;border-radius:24px;padding:20px;display:flex;flex-direction:column;gap:12px}
 .hero{background:#2F4BE0;color:#fff}
 .hero button{background:#fff;color:#2F4BE0;border:0}
+.hero button[data-len][aria-pressed=false]{background:transparent;color:#fff;border:2px solid #fff}
+summary{font-weight:700;cursor:pointer;min-height:32px}
+details .row,details .center{margin-top:12px}
 .row{display:flex;gap:8px;align-items:center}
 .row>*{flex:1}
 .muted{color:#5B6070;font-size:14px;line-height:1.6}
@@ -38,10 +41,11 @@ audio{width:100%}
 <body>
 <main id="home">
   <div class="row"><div class="muted" id="dateLabel"></div><div class="muted" id="streak" style="text-align:right"></div></div>
-  <h1>開口跟一段<br>今天只要 10 分鐘</h1>
+  <h1>開口跟一段<br>今天就練這一段</h1>
   <div class="card hero">
     <div id="todayTheme"></div>
     <div id="todayTitle" style="font-size:24px;font-weight:800;line-height:1.3"></div>
+    <div class="row" role="group" aria-label="今天練多久"><button data-len="60">練 1 分鐘</button><button data-len="180">練 3 分鐘</button></div>
     <div class="row"><button id="start">開始練習</button><button id="swap" style="flex:0 0 auto">換一支</button></div>
   </div>
   <div class="muted" id="feedMsg" role="status">正在抓最新影片…</div>
@@ -68,9 +72,13 @@ audio{width:100%}
   </div>
   <button id="fav">收藏到片庫</button>
   <div class="card">
-    <div class="row"><button id="setStart">把現在設為起點</button><button id="setEnd">設為終點</button></div>
     <div class="muted center" id="range"></div>
-    <textarea id="line" rows="3" lang="en" placeholder="把要練的那句字幕打在這裡" aria-label="練習句子"></textarea>
+    <details>
+      <summary>調整片段（需要時才用）</summary>
+      <div class="row"><button id="setStart">把現在設為起點</button><button id="setEnd">設為終點</button></div>
+      <button id="resetSeg" style="width:100%;margin-top:8px">回到系統預設</button>
+    </details>
+    <textarea id="line" rows="3" lang="en" placeholder="筆記：卡住的句子" aria-label="筆記"></textarea>
   </div>
   <button id="mic" aria-label="開始錄音"><svg width="30" height="30" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg></button>
   <div class="muted center" id="micMsg" role="status">聽 3 次後，戴上耳機點一下跟讀</div>
@@ -185,6 +193,17 @@ let recorder, chunks = [], url = null, recStart = 0, asking = false, session = 0
 const key = () => `seg:${clip.key || clip.id}`;
 const save = () => store.set(key(), seg);
 const showRange = () => $('range').textContent = `片段 ${fmt(seg.start)} – ${fmt(seg.end)}`;
+let len = store.get('len', 60) === 180 ? 180 : 60;
+const preset = () => ({ start: clip.start, end: clip.start + len });
+function showLen() { document.querySelectorAll('[data-len]').forEach(b => b.setAttribute('aria-pressed', +b.dataset.len === len)); }
+document.querySelectorAll('[data-len]').forEach(b => b.onclick = () => { len = +b.dataset.len; store.set('len', len); showLen(); });
+showLen();
+// 影片比預設片段短時，縮到影片長度內
+function fit() {
+  const d = player.getDuration?.();
+  if (!d || seg.end <= d) return;
+  seg.start = Math.max(0, Math.min(seg.start, d - len)); seg.end = Math.floor(d); showRange();
+}
 
 const api = new Promise(res => {
   window.onYouTubeIframeAPIReady = res;
@@ -195,7 +214,8 @@ const api = new Promise(res => {
 
 async function open(c) {
   clip = c; const mySession = ++session;
-  seg = store.get(`seg:${c.key || c.id}`, { start: c.start, end: c.end, line: '' });
+  const old = store.get(`seg:${c.key || c.id}`, {});
+  seg = { ...(old.manual ? old : preset()), line: old.line || '' };
   $('home').hidden = true; $('practice').hidden = false; scrollTo(0, 0);
   $('clipTitle').textContent = c.title; showFav(); $('line').value = seg.line; showRange();
   $('result').hidden = true; $('videoMsg').textContent = '影片載入中…';
@@ -209,7 +229,13 @@ async function open(c) {
     videoId: c.id,
     playerVars: { playsinline: 1, start: Math.floor(seg.start), cc_load_policy: 1, cc_lang_pref: 'en', rel: 0 },
     events: {
-      onReady: () => { ready = true; player.setPlaybackRate(speed); $('videoMsg').textContent = ''; },
+      onReady: () => { ready = true; player.setPlaybackRate(speed); $('videoMsg').textContent = ''; fit(); },
+      onStateChange: e => {
+        if (e.data === 1) fit();
+        if (e.data !== 0) return;
+        if (onSegEnd) { const f = onSegEnd; onSegEnd = null; f(); }
+        else if (looping) { player.seekTo(seg.start, true); player.playVideo(); }
+      },
       onError: () => $('videoMsg').textContent = '這支影片無法嵌入播放，請換一支'
     }
   });
@@ -243,13 +269,14 @@ function playSegment() {
 $('playSeg').onclick = () => { onSegEnd = null; $('mine').pause(); playSegment(); };
 $('loop').onclick = () => { looping = !looping; $('loop').textContent = `循環：${looping ? '開' : '關'}`; $('loop').setAttribute('aria-pressed', looping); };
 $('speed').onclick = () => { speed = speed === 1 ? 0.75 : 1; $('speed').textContent = `速度 ${speed}x`; if (ready) player.setPlaybackRate(speed); };
-$('setStart').onclick = () => { if (!ready) return; seg.start = Math.round(player.getCurrentTime() * 10) / 10; if (seg.end <= seg.start) seg.end = seg.start + 8; showRange(); save(); };
+$('setStart').onclick = () => { if (!ready) return; seg.start = Math.round(player.getCurrentTime() * 10) / 10; if (seg.end <= seg.start) seg.end = seg.start + len; seg.manual = true; showRange(); save(); };
 $('setEnd').onclick = () => {
   if (!ready) return;
   const t = Math.round(player.getCurrentTime() * 10) / 10;
   if (t <= seg.start) { $('range').textContent = '終點要在起點之後'; return; }
-  seg.end = t; showRange(); save();
+  seg.end = t; seg.manual = true; showRange(); save();
 };
+$('resetSeg').onclick = () => { seg = { ...preset(), line: seg.line }; if (ready) fit(); showRange(); save(); };
 $('line').oninput = () => { seg.line = $('line').value; save(); };
 
 function micState(on, msg) { $('mic').classList.toggle('on', on); $('mic').setAttribute('aria-label', on ? '停止錄音' : '開始錄音'); $('micMsg').textContent = msg; }
