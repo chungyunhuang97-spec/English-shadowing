@@ -36,6 +36,8 @@ details .row,details .center{margin-top:12px}
 #mic.on{background-color:#C62B3A}
 audio{width:100%}
 .center{text-align:center}
+#script button{width:100%;border:0;border-radius:14px;padding:8px 12px;text-align:left;font-weight:500;line-height:1.5;min-height:44px}
+#script button[aria-current=true]{background:#DCE1FC;font-weight:700}
 </style>
 </head>
 <body>
@@ -73,6 +75,8 @@ audio{width:100%}
   <button id="fav">收藏到片庫</button>
   <div class="card">
     <div class="muted center" id="range"></div>
+    <div class="muted center" id="segMsg" role="status"></div>
+    <div id="script" lang="en"></div>
     <details>
       <summary>調整片段（需要時才用）</summary>
       <div class="row"><button id="setStart">把現在設為起點</button><button id="setEnd">設為終點</button></div>
@@ -215,10 +219,13 @@ const api = new Promise(res => {
 async function open(c) {
   clip = c; const mySession = ++session;
   const old = store.get(`seg:${c.key || c.id}`, {});
+  ai = store.get(`ai:${c.id}:${len}`, null);
   seg = { ...(old.manual ? old : preset()), line: old.line || '' };
+  renderScript();
   $('home').hidden = true; $('practice').hidden = false; scrollTo(0, 0);
   $('clipTitle').textContent = c.title; showFav(); $('line').value = seg.line; showRange();
   $('result').hidden = true; $('videoMsg').textContent = '影片載入中…';
+  loadSegment(mySession);
   await api;
   if (mySession !== session) return;
   ready = false;
@@ -241,11 +248,46 @@ async function open(c) {
   });
   clearInterval(timer);
   timer = setInterval(() => {
+    if (ready) mark(player.getCurrentTime());
     if (!ready || player.getPlayerState() !== 1 || player.getCurrentTime() < seg.end) return;
     if (onSegEnd) { player.pauseVideo(); const f = onSegEnd; onSegEnd = null; f(); }
     else if (looping) player.seekTo(seg.start, true);
     else player.pauseVideo();
   }, 100);
+}
+
+let ai = null;
+function renderScript() {
+  if (ai && !seg.manual) { seg.start = ai.start; seg.end = ai.end; showRange(); }
+  $('script').replaceChildren(...(ai?.lines || []).map(l => {
+    const b = document.createElement('button'); b.textContent = l.text; b.dataset.t = l.t;
+    b.onclick = () => { if (!ready) return; onSegEnd = null; player.seekTo(l.t, true); player.playVideo(); };
+    return b;
+  }));
+  $('segMsg').textContent = ai ? '台詞由 AI 產生，可能有誤。點一句可從那裡播' : '';
+}
+function mark(t) {
+  let now = null;
+  for (const b of $('script').children) { b.removeAttribute('aria-current'); if (+b.dataset.t <= t && t < seg.end) now = b; }
+  now?.setAttribute('aria-current', 'true');
+}
+async function loadSegment(mySession) {
+  if (ai) return;
+  const id = clip.id, want = len;
+  $('segMsg').textContent = '系統正在挑段落和台詞，第一次要等一下…';
+  try {
+    const r = await fetch(`/api/segment?id=${id}&len=${want}`);
+    if (!r.ok) throw new Error(r.status);
+    const data = await r.json();
+    store.set(`ai:${id}:${want}`, data);
+    if (mySession !== session) return;
+    ai = data; renderScript();
+    if (ready && !seg.manual && player.getPlayerState() !== 1) player.seekTo(seg.start, true);
+    if (ready && !seg.manual && player.getPlayerState() !== 1) player.pauseVideo();
+  } catch (e) {
+    if (mySession !== session) return;
+    $('segMsg').textContent = e.message === '429' ? '今天的 AI 額度用完了，先用固定秒數的片段' : '暫時抓不到台詞，先用固定秒數的片段';
+  }
 }
 
 function showFav() {
@@ -276,7 +318,7 @@ $('setEnd').onclick = () => {
   if (t <= seg.start) { $('range').textContent = '終點要在起點之後'; return; }
   seg.end = t; seg.manual = true; showRange(); save();
 };
-$('resetSeg').onclick = () => { seg = { ...preset(), line: seg.line }; if (ready) fit(); showRange(); save(); };
+$('resetSeg').onclick = () => { seg = { ...preset(), line: seg.line }; renderScript(); if (ready) fit(); showRange(); save(); };
 $('line').oninput = () => { seg.line = $('line').value; save(); };
 
 function micState(on, msg) { $('mic').classList.toggle('on', on); $('mic').setAttribute('aria-label', on ? '停止錄音' : '開始錄音'); $('micMsg').textContent = msg; }
